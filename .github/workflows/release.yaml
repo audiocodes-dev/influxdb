@@ -1,0 +1,40 @@
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+
+name: Release
+jobs:
+  publish:
+    strategy:
+      matrix:
+        arch:
+          - amd64
+          - arm64
+    name: Build linux ${{ matrix.arch }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build
+        run: |
+          # Same cross-builder image and build script as upstream CircleCI.
+          image=quay.io/influxdb/cross-builder:$(sed -n '/cross-container-tag:/,/default:/s/.*default: *//p' .circleci/config.yml)
+          docker run --rm -v "$PWD:/src" -w /src -e ARCH=${{ matrix.arch }} -e VERSION="${GITHUB_REF_NAME#v}" "$image" bash -c '
+            set -e
+            git config --global --add safe.directory /src
+            mkdir -p /tmp/bin && printf "#!/bin/sh\necho %s\n" "$VERSION" > /tmp/bin/build-version.sh && chmod +x /tmp/bin/build-version.sh
+            make generate-web-assets
+            PATH=/tmp/bin:$PATH GOOS=linux GOARCH=$ARCH ./scripts/ci/build.sh bin release ./cmd/influxd'
+          cp bin/influxd influxd_linux_${{ matrix.arch }}
+      - name: Test version
+        if: matrix.arch == 'amd64'
+        run: ./influxd_linux_amd64 version
+      - name: Compress
+        run: xz -T0 influxd_linux_${{ matrix.arch }}
+      - name: Upload binary to release
+        uses: svenstaro/upload-release-action@v2
+        with:
+          repo_token: ${{ secrets.GITHUB_TOKEN }}
+          file: influxd_linux_${{ matrix.arch }}.xz
+          asset_name: influxd_linux_${{ matrix.arch }}.xz
+          tag: ${{ github.ref }}
